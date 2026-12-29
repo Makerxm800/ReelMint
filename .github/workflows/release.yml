@@ -1,0 +1,39 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows x64, os: windows-latest, args: --win --x64 }
+          - { name: macOS arm64+x64, os: macos-latest, args: --mac --arm64 --x64 }
+          - { name: Linux x64, os: ubuntu-latest, args: --linux --x64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Build installers
+        run: npx electron-builder ${{ matrix.args }} --publish never
+      - name: Publish release assets
+        uses: softprops/action-gh-release@v3
+        with:
+          generate_release_notes: false
+          body_path: .github/release-notes.md
+          files: |
+            dist/*.exe
+            dist/*.dmg
+            dist/*.AppImage
