@@ -1,0 +1,108 @@
+name: Release
+
+# Builds ReelMint for Linux, Windows and macOS (Intel + Apple Silicon).
+# Push a tag like v1.0.0 to publish a GitHub Release with all binaries attached.
+# Can also be run by hand from the Actions tab (artifacts only, no release).
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            label: linux-x86_64
+            archive: tar.gz
+            binary: reelmint
+          - os: windows-latest
+            label: windows-x86_64
+            archive: zip
+            binary: reelmint.exe
+          - os: macos-13
+            label: macos-x86_64
+            archive: tar.gz
+            binary: reelmint
+          - os: macos-14
+            label: macos-arm64
+            archive: tar.gz
+            binary: reelmint
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libclang-dev libasound2-dev libdbus-1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libwayland-dev libgl1-mesa-dev libpipewire-0.3-dev libspa-0.2-dev
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.label }}
+
+      - name: Build (release)
+        run: cargo build --release --locked || cargo build --release
+
+      - name: Package
+        shell: bash
+        run: |
+          set -e
+          NAME="reelmint-${{ matrix.label }}"
+          mkdir -p dist/$NAME
+          cp "target/release/${{ matrix.binary }}" dist/$NAME/
+          cp README.md dist/$NAME/
+          cd dist
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            7z a "$NAME.zip" "$NAME" >/dev/null
+          else
+            tar -czf "$NAME.tar.gz" "$NAME"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reelmint-${{ matrix.label }}
+          path: dist/reelmint-${{ matrix.label }}.${{ matrix.archive }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+
+      - name: Create release with binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" assets/* --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" assets/* \
+              --title "ReelMint ${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi
