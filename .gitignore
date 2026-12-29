@@ -1,0 +1,5 @@
+# Rust
+/target
+
+# App data
+settings.json
