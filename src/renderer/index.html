@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: file:; media-src 'self' file: blob:; style-src 'self'; script-src 'self'">
+<title>ReelMint</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="titlebar">
+  <div class="brand"><img src="../../assets/icon.png" alt="" class="brand-icon"><span>ReelMint</span><span class="brand-sub">Screen Recorder &amp; Trimmer</span></div>
+  <nav class="segmented" aria-label="Views">
+    <button data-view="record" class="seg active">● Record</button>
+    <button data-view="editor" class="seg">✂ Editor</button>
+    <button data-view="library" class="seg">▦ Library</button>
+  </nav>
+  <div class="title-actions">
+    <span id="savedTag" class="saved" hidden>Saved ✓</span>
+    <button id="gearBtn" class="gear" title="Settings" aria-label="Settings">⚙</button>
+    <div class="win-controls">
+      <button id="winMin" title="Minimize" aria-label="Minimize">─</button>
+      <button id="winMax" title="Maximize" aria-label="Maximize">▢</button>
+      <button id="winClose" class="close" title="Close" aria-label="Close">✕</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <!-- RECORD -->
+  <section id="view-record" class="view active">
+    <div class="record-grid">
+      <div class="panel sources-panel">
+        <div class="panel-head"><h2>Choose what to record</h2><button id="refreshSources" class="btn ghost">↻ Refresh</button></div>
+        <div id="sources" class="sources"><p class="muted">Loading screens and windows…</p></div>
+        <p id="sourceError" class="error" hidden></p>
+      </div>
+      <aside class="panel control-panel">
+        <div id="recStatus" class="rec-status"><span class="dot"></span><span id="recStatusText">Ready</span><span id="recTimer" class="timer">00:00</span></div>
+        <div class="meter-wrap"><label>Microphone level</label><div class="meter"><div id="micMeter"></div></div></div>
+        <label class="row"><span>Microphone</span><button class="toggle" id="quickMic" role="switch" aria-checked="true"><i></i></button></label>
+        <label class="row"><span>System audio</span><button class="toggle" id="quickSys" role="switch" aria-checked="true"><i></i></button></label>
+        <p id="sysAudioNote" class="note" hidden>macOS does not allow system-audio capture without extra drivers, so recordings include your microphone only.</p>
+        <div class="row"><span>Frame rate</span>
+          <select id="quickFps"><option>15</option><option>24</option><option>30</option><option>60</option></select></div>
+        <div class="row"><span>Quality</span>
+          <select id="quickQuality"><option value="compact">Compact</option><option value="balanced">Balanced</option><option value="high">High</option></select></div>
+        <button id="recordBtn" class="record-btn"><span class="rec-circle"></span><span id="recordLabel">Start recording</span></button>
+        <button id="pauseBtn" class="btn" hidden>Pause</button>
+        <p class="note" id="hotkeyNote">Tip: enable Ctrl+Shift+R in Settings to start/stop from anywhere.</p>
+        <p class="note">Saved to <span id="saveFolderLabel" class="mono"></span></p>
+        <p id="recordError" class="error" hidden></p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- EDITOR -->
+  <section id="view-editor" class="view">
+    <div class="editor-grid">
+      <div class="panel preview-panel">
+        <div class="panel-head"><h2 id="editorTitle">Editor</h2><button id="openVideoBtn" class="btn ghost">Open video…</button></div>
+        <div class="preview-wrap" id="previewWrap">
+          <video id="preview" controls preload="metadata"></video>
+          <div id="editorEmpty" class="empty">
+            <p><strong>No video yet.</strong></p>
+            <p class="muted">Record something, open a video file, or pick one from the Library. Trim, crop, remove silences and export — all offline, no watermark.</p>
+            <button class="btn primary" id="openVideoBtn2">Open video…</button>
+          </div>
+        </div>
+        <div class="timeline" id="timeline" hidden>
+          <div class="tl-track" id="tlTrack">
+            <div class="tl-range" id="tlRange"></div>
+            <div class="tl-handle" id="tlStart" title="Trim start"></div>
+            <div class="tl-handle end" id="tlEnd" title="Trim end"></div>
+            <div class="tl-playhead" id="tlPlayhead"></div>
+          </div>
+          <div class="tl-times"><span id="tlStartLabel">00:00</span><span id="tlDurLabel" class="muted"></span><span id="tlEndLabel">00:00</span></div>
+        </div>
+      </div>
+      <aside class="panel editor-controls">
+        <h3>Trim</h3>
+        <div class="row"><span>Start (sec)</span><input id="trimStart" type="number" min="0" step="0.1" value="0"></div>
+        <div class="row"><span>End (sec)</span><input id="trimEnd" type="number" min="0" step="0.1" value="0"></div>
+        <div class="btn-row"><button class="btn ghost" id="setStartHere">Start = playhead</button><button class="btn ghost" id="setEndHere">End = playhead</button></div>
+        <h3>Crop</h3>
+        <div class="chips" id="cropChips">
+          <button data-crop="original" class="chip active">Original</button>
+          <button data-crop="16:9" class="chip">16:9</button>
+          <button data-crop="9:16" class="chip">9:16</button>
+          <button data-crop="1:1" class="chip">1:1</button>
+          <button data-crop="4:3" class="chip">4:3</button>
+        </div>
+        <div class="sliders">
+          <label>Left <input type="range" id="cropLeft" min="0" max="45" value="0"><span>0%</span></label>
+          <label>Right <input type="range" id="cropRight" min="0" max="45" value="0"><span>0%</span></label>
+          <label>Top <input type="range" id="cropTop" min="0" max="45" value="0"><span>0%</span></label>
+          <label>Bottom <input type="range" id="cropBottom" min="0" max="45" value="0"><span>0%</span></label>
+        </div>
+        <h3>Silence removal</h3>
+        <label class="row"><span>Remove long silences</span><button class="toggle" id="silenceToggle" role="switch" aria-checked="false"><i></i></button></label>
+        <div class="row"><span>Threshold (dB)</span><input id="silenceDb" type="number" min="-60" max="-15" step="1"></div>
+        <div class="row"><span>Min silence (sec)</span><input id="silenceMin" type="number" min="0.2" max="3" step="0.1"></div>
+        <h3>Export</h3>
+        <div class="chips" id="formatChips">
+          <button data-format="mp4" class="chip active">MP4</button>
+          <button data-format="webm" class="chip">WebM</button>
+          <button data-format="gif" class="chip">GIF</button>
+        </div>
+        <div class="row" id="gifRow" hidden><span>GIF</span><span class="muted" id="gifLabel"></span></div>
+        <button id="exportBtn" class="btn primary big" disabled>Export</button>
+        <div id="exportProgress" hidden><div class="meter"><div id="exportBar"></div></div>
+          <div class="btn-row"><span id="exportPct" class="muted">0%</span><button class="btn ghost" id="exportCancel">Cancel</button></div></div>
+        <p id="exportMsg" class="note" hidden></p>
+        <p id="exportError" class="error" hidden></p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- LIBRARY -->
+  <section id="view-library" class="view">
+    <div class="panel">
+      <div class="panel-head"><h2>Recordings</h2><button id="refreshLibrary" class="btn ghost">↻ Refresh</button></div>
+      <div id="libraryList"><p class="muted">Loading…</p></div>
+    </div>
+  </section>
+</main>
+
+<div id="countdown" hidden><span id="countdownNum">3</span></div>
+<div id="toast" hidden></div>
+
+<!-- SETTINGS POPUP -->
+<div id="settingsOverlay" hidden>
+  <div class="settings-card" role="dialog" aria-label="Settings">
+    <div class="settings-head"><h2>Settings</h2><span id="savedTag2" class="saved" hidden>Saved ✓</span>
+      <button id="settingsClose" class="gear" aria-label="Close settings">✕</button></div>
+    <div class="settings-body">
+      <h3>Appearance</h3>
+      <div class="row"><span>Theme</span><select id="setTheme">
+        <option value="device">Device</option><option value="light">Light</option><option value="dark">Dark</option></select></div>
+      <h3>Recording</h3>
+      <div class="row"><span>Frame rate</span><select id="setFps"><option>15</option><option>24</option><option>30</option><option>60</option></select></div>
+      <div class="row"><span>Quality</span><select id="setQuality">
+        <option value="compact">Compact</option><option value="balanced">Balanced</option><option value="high">High</option></select></div>
+      <div class="row"><span>Resolution</span><select id="setScale">
+        <option value="100">Full (100%)</option><option value="75">75%</option><option value="50">50%</option></select></div>
+      <label class="row"><span>Microphone</span><button class="toggle" id="setMic" role="switch"><i></i></button></label>
+      <div class="row"><span>Microphone device</span><select id="setMicDevice"><option value="">System default</option></select></div>
+      <label class="row"><span>System audio</span><button class="toggle" id="setSys" role="switch"><i></i></button></label>
+      <p class="note" id="setSysNote" hidden>Not available on macOS without extra drivers — microphone only there.</p>
+      <div class="row"><span>Countdown</span><select id="setCountdown">
+        <option value="0">Off</option><option value="3">3 seconds</option><option value="5">5 seconds</option></select></div>
+      <label class="row"><span>Minimize to tray while recording</span><button class="toggle" id="setTray" role="switch"><i></i></button></label>
+      <label class="row"><span>Global hotkey Ctrl+Shift+R</span><button class="toggle" id="setHotkey" role="switch"><i></i></button></label>
+      <h3>Files</h3>
+      <div class="row col"><span>Save folder</span>
+        <div class="btn-row"><span id="setSaveFolder" class="mono grow"></span><button class="btn ghost" id="pickFolder">Change…</button></div></div>
+      <div class="row col"><span>Filename pattern <span class="muted">({date} {time})</span></span>
+        <input id="setPattern" type="text" spellcheck="false"></div>
+      <h3>Export defaults</h3>
+      <div class="row"><span>Format</span><select id="setFormat">
+        <option value="mp4">MP4</option><option value="webm">WebM</option><option value="gif">GIF</option></select></div>
+      <div class="row"><span>GIF frame rate</span><select id="setGifFps"><option>10</option><option>15</option><option>24</option></select></div>
+      <div class="row"><span>GIF width</span><select id="setGifWidth">
+        <option value="480">480 px</option><option value="640">640 px</option><option value="800">800 px</option><option value="1280">1280 px</option></select></div>
+      <div class="row"><span>Silence threshold (dB)</span><input id="setSilenceDb" type="number" min="-60" max="-15" step="1"></div>
+      <div class="row"><span>Min silence (sec)</span><input id="setSilenceMin" type="number" min="0.2" max="3" step="0.1"></div>
+      <h3>About</h3>
+      <p class="note" id="aboutText">ReelMint</p>
+      <p class="note">Free and fully offline. No watermarks, no export caps, no account, no telemetry. Recordings never leave this computer.</p>
+      <div class="btn-row"><button class="btn" id="checkUpdates">Check for updates</button>
+        <button class="btn ghost" id="openReleases">Releases page</button></div>
+      <p class="note" id="updateMsg" hidden></p>
+    </div>
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
