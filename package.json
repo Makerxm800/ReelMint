@@ -1,0 +1,89 @@
+{
+  "author": "Makerxm800",
+  "build": {
+    "appId": "com.makerxm800.reelmint",
+    "asarUnpack": [
+      "node_modules/ffmpeg-static/**"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**",
+      "assets/icon.png",
+      "package.json"
+    ],
+    "linux": {
+      "artifactName": "ReelMint-${version}-${arch}.${ext}",
+      "category": "AudioVideo",
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "AppImage"
+        }
+      ]
+    },
+    "mac": {
+      "artifactName": "ReelMint-${version}-${arch}.${ext}",
+      "category": "public.app-category.video",
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "arch": [
+            "arm64",
+            "x64"
+          ],
+          "target": "dmg"
+        }
+      ]
+    },
+    "nsis": {
+      "allowToChangeInstallationDirectory": true,
+      "oneClick": false
+    },
+    "productName": "ReelMint",
+    "win": {
+      "artifactName": "ReelMint-${version}-${arch}-${target}.${ext}",
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "nsis"
+        },
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "portable"
+        }
+      ]
+    }
+  },
+  "dependencies": {
+    "ffmpeg-static": "^5.3.0"
+  },
+  "description": "ReelMint \u2014 free offline screen recorder and instant video trimmer. No watermarks, no subscriptions.",
+  "devDependencies": {
+    "electron": "^45.0.0",
+    "electron-builder": "^26.18.0"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "homepage": "https://github.com/Makerxm800/ReelMint",
+  "license": "MIT",
+  "main": "src/main.js",
+  "name": "reelmint",
+  "scripts": {
+    "dist": "electron-builder",
+    "pack": "electron-builder --dir",
+    "start": "electron .",
+    "test": "node --test \"test/*.test.js\""
+  },
+  "version": "1.0.0"
+}
