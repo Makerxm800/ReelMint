@@ -1,0 +1,223 @@
+'use strict';
+// Pure logic shared by main process and tests. No Electron imports here.
+
+const DEFAULT_SETTINGS = Object.freeze({
+  theme: 'device',            // light | dark | device
+  fps: 30,                    // 15 | 24 | 30 | 60
+  quality: 'balanced',        // compact | balanced | high
+  resolutionScale: 100,       // 50 | 75 | 100
+  micEnabled: true,
+  micDeviceId: '',
+  systemAudio: true,
+  countdown: 3,               // seconds, 0 = off
+  saveFolder: '',             // '' = default Videos/ReelMint
+  filenamePattern: 'ReelMint-{date}-{time}',
+  exportFormat: 'mp4',        // mp4 | webm | gif
+  gifFps: 15,
+  gifWidth: 800,
+  silenceThresholdDb: -35,
+  silenceMinSeconds: 0.6,
+  minimizeToTray: false,      // consequential: off on fresh install
+  globalHotkey: false,        // consequential: off on fresh install
+});
+
+const ENUMS = {
+  theme: ['light', 'dark', 'device'],
+  fps: [15, 24, 30, 60],
+  quality: ['compact', 'balanced', 'high'],
+  resolutionScale: [50, 75, 100],
+  countdown: [0, 3, 5],
+  exportFormat: ['mp4', 'webm', 'gif'],
+  gifFps: [10, 15, 24],
+  gifWidth: [480, 640, 800, 1280],
+};
+const BOOLS = ['micEnabled', 'systemAudio', 'minimizeToTray', 'globalHotkey'];
+const STRINGS = ['micDeviceId', 'saveFolder', 'filenamePattern'];
+
+function mergeSettings(saved) {
+  const out = { ...DEFAULT_SETTINGS };
+  if (!saved || typeof saved !== 'object') return out;
+  for (const [k, allowed] of Object.entries(ENUMS)) {
+    if (allowed.includes(saved[k])) out[k] = saved[k];
+  }
+  for (const k of BOOLS) if (typeof saved[k] === 'boolean') out[k] = saved[k];
+  for (const k of STRINGS) if (typeof saved[k] === 'string') out[k] = saved[k].slice(0, 300);
+  if (Number.isFinite(saved.silenceThresholdDb)) out.silenceThresholdDb = clamp(saved.silenceThresholdDb, -60, -15);
+  if (Number.isFinite(saved.silenceMinSeconds)) out.silenceMinSeconds = clamp(saved.silenceMinSeconds, 0.2, 3);
+  if (!out.filenamePattern.trim()) out.filenamePattern = DEFAULT_SETTINGS.filenamePattern;
+  return out;
+}
+
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const even = (v) => Math.max(2, Math.round(v / 2) * 2);
+
+// Bitrate (bits/s) for MediaRecorder by quality + fps.
+function videoBitrate(quality, fps) {
+  const base = { compact: 2_500_000, balanced: 6_000_000, high: 14_000_000 }[quality] || 6_000_000;
+  return Math.round(base * (fps > 30 ? 1.5 : fps < 24 ? 0.7 : 1));
+}
+
+// Filename from pattern. Tokens: {date} {time} {datetime}. Sanitized.
+function buildFilename(pattern, date = new Date(), ext = 'webm') {
+  const p = (n) => String(n).padStart(2, '0');
+  const d = `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}`;
+  const t = `${p(date.getHours())}${p(date.getMinutes())}${p(date.getSeconds())}`;
+  let name = String(pattern || DEFAULT_SETTINGS.filenamePattern)
+    .replaceAll('{datetime}', `${d}-${t}`).replaceAll('{date}', d).replaceAll('{time}', t)
+    .replace(/[\\/:*?"<>|]/g, '-').replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (!name) name = `ReelMint-${d}-${t}`;
+  return `${name}.${String(ext).replace(/^\./, '')}`;
+}
+
+// Crop rectangle (even dims, inside frame) from preset aspect + fine % insets.
+// insets: {left,right,top,bottom} in percent 0..45.
+function cropRect(srcW, srcH, preset = 'original', insets = {}) {
+  if (!(srcW > 0 && srcH > 0)) throw new Error('Invalid source size');
+  let w = srcW, h = srcH, x = 0, y = 0;
+  const aspects = { '16:9': 16 / 9, '9:16': 9 / 16, '1:1': 1, '4:3': 4 / 3 };
+  const a = aspects[preset];
+  if (a) {
+    if (srcW / srcH > a) { w = Math.floor(srcH * a); x = Math.floor((srcW - w) / 2); }
+    else { h = Math.floor(srcW / a); y = Math.floor((srcH - h) / 2); }
+  }
+  const L = clamp(+insets.left || 0, 0, 45) / 100, R = clamp(+insets.right || 0, 0, 45) / 100;
+  const T = clamp(+insets.top || 0, 0, 45) / 100, B = clamp(+insets.bottom || 0, 0, 45) / 100;
+  x += Math.round(w * L); y += Math.round(h * T);
+  w = Math.round(w * (1 - L - R)); h = Math.round(h * (1 - T - B));
+  w = even(Math.min(w, srcW - x)); h = even(Math.min(h, srcH - y));
+  x = clamp(Math.round(x), 0, srcW - w); y = clamp(Math.round(y), 0, srcH - h);
+  return { x, y, w, h };
+}
+
+function validateTrim(start, end, duration) {
+  const s = clamp(+start || 0, 0, Math.max(0, duration - 0.1));
+  const e = clamp(+end || duration, s + 0.1, duration);
+  return { start: round3(s), end: round3(e) };
+}
+const round3 = (v) => Math.round(v * 1000) / 1000;
+
+// Parse ffmpeg silencedetect stderr -> [{start,end}] (end may be duration).
+function parseSilences(stderr, duration) {
+  const out = []; let cur = null;
+  for (const line of String(stderr).split(/\r?\n/)) {
+    let m = line.match(/silence_start:\s*([\d.]+)/);
+    if (m) { cur = { start: parseFloat(m[1]), end: null }; continue; }
+    m = line.match(/silence_end:\s*([\d.]+)/);
+    if (m && cur) { cur.end = parseFloat(m[1]); out.push(cur); cur = null; }
+  }
+  if (cur) { cur.end = duration; out.push(cur); }
+  return out.filter((s) => s.end > s.start);
+}
+
+// Keep-segments = [trimStart,trimEnd] minus silences (with small padding kept
+// around speech so words are not clipped). Merges gaps < 0.15s, drops < 0.1s.
+function keepSegments(silences, trimStart, trimEnd, pad = 0.08) {
+  let segs = [{ start: trimStart, end: trimEnd }];
+  for (const sil of silences) {
+    const cs = sil.start + pad, ce = sil.end - pad;
+    if (ce <= cs) continue;
+    const next = [];
+    for (const s of segs) {
+      if (ce <= s.start || cs >= s.end) { next.push(s); continue; }
+      if (cs > s.start) next.push({ start: s.start, end: cs });
+      if (ce < s.end) next.push({ start: ce, end: s.end });
+    }
+    segs = next;
+  }
+  segs = segs.filter((s) => s.end - s.start >= 0.1)
+    .map((s) => ({ start: round3(s.start), end: round3(s.end) }));
+  const merged = [];
+  for (const s of segs) {
+    const last = merged[merged.length - 1];
+    if (last && s.start - last.end < 0.15) last.end = s.end; else merged.push({ ...s });
+  }
+  return merged.length ? merged : [{ start: trimStart, end: trimEnd }];
+}
+
+/**
+ * Build ffmpeg args for an export.
+ * opts: {input, output, format, trim:{start,end}, crop:{x,y,w,h}|null,
+ *        segments: keepSegments|null (silence removal), hasAudio,
+ *        gifFps, gifWidth, quality}
+ */
+function buildExportArgs(o) {
+  const args = ['-hide_banner', '-y', '-i', o.input];
+  const crop = o.crop ? `crop=${o.crop.w}:${o.crop.h}:${o.crop.x}:${o.crop.y}` : null;
+  const segs = o.segments && o.segments.length ? o.segments : null;
+  const single = !segs; // plain trim path
+  const filters = [];
+
+  if (segs) {
+    // Segment concat keeps audio/video in sync after silence removal.
+    const parts = [];
+    segs.forEach((s, i) => {
+      const vchain = [`trim=start=${s.start}:end=${s.end}`, 'setpts=PTS-STARTPTS'];
+      if (crop) vchain.push(crop);
+      parts.push(`[0:v]${vchain.join(',')}[v${i}]`);
+      if (o.hasAudio && o.format !== 'gif') {
+        parts.push(`[0:a]atrim=start=${s.start}:end=${s.end},asetpts=PTS-STARTPTS[a${i}]`);
+      }
+    });
+    const labels = segs.map((_, i) => (o.hasAudio && o.format !== 'gif' ? `[v${i}][a${i}]` : `[v${i}]`)).join('');
+    const audioOut = o.hasAudio && o.format !== 'gif';
+    parts.push(`${labels}concat=n=${segs.length}:v=1:a=${audioOut ? 1 : 0}[vout]${audioOut ? '[aout]' : ''}`);
+    filters.push(...parts);
+  }
+
+  if (o.format === 'gif') {
+    const gifChain = [`fps=${o.gifFps || 15}`, `scale=${o.gifWidth || 800}:-2:flags=lanczos`];
+    if (single) {
+      const chain = [`trim=start=${o.trim.start}:end=${o.trim.end}`, 'setpts=PTS-STARTPTS'];
+      if (crop) chain.push(crop);
+      chain.push(...gifChain, 'split[a][b]', '[a]palettegen=stats_mode=diff[p]', '[b][p]paletteuse=dither=bayer:bayer_scale=5');
+      args.push('-filter_complex', `[0:v]${chain.join(',')}[vout]`, '-map', '[vout]');
+    } else {
+      filters.push(`[vout]${gifChain.join(',')},split[a][b]`, '[a]palettegen=stats_mode=diff[p]', '[b][p]paletteuse=dither=bayer:bayer_scale=5[vfinal]');
+      args.push('-filter_complex', filters.join(';'), '-map', '[vfinal]');
+    }
+    args.push('-an', o.output);
+    return args;
+  }
+
+  if (single) {
+    args.push('-ss', String(o.trim.start), '-t', String(round3(o.trim.end - o.trim.start)));
+    if (crop) args.push('-vf', crop);
+  } else {
+    args.push('-filter_complex', filters.join(';'), '-map', '[vout]');
+    if (o.hasAudio) args.push('-map', '[aout]');
+  }
+  if (o.format === 'mp4') {
+    const crf = { compact: 26, balanced: 21, high: 17 }[o.quality] ?? 21;
+    args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(crf),
+      '-pix_fmt', 'yuv420p', '-movflags', '+faststart');
+    if (o.hasAudio) args.push('-c:a', 'aac', '-b:a', '160k');
+    else args.push('-an');
+  } else { // webm
+    const crf = { compact: 36, balanced: 30, high: 24 }[o.quality] ?? 30;
+    args.push('-c:v', 'libvpx-vp9', '-b:v', '0', '-crf', String(crf), '-row-mt', '1', '-deadline', 'good', '-cpu-used', '4');
+    if (o.hasAudio) args.push('-c:a', 'libopus', '-b:a', '128k');
+    else args.push('-an');
+  }
+  args.push(o.output);
+  return args;
+}
+
+function formatTime(sec) {
+  if (!Number.isFinite(sec) || sec < 0) sec = 0;
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
+  const p = (n) => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`;
+}
+
+function compareVersions(a, b) { // >0 if a newer than b
+  const pa = String(a).replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b).replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  return 0;
+}
+
+module.exports = {
+  DEFAULT_SETTINGS, mergeSettings, clamp, videoBitrate, buildFilename,
+  cropRect, validateTrim, parseSilences, keepSegments, buildExportArgs,
+  formatTime, compareVersions,
+};
