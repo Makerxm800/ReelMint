@@ -2,7 +2,7 @@ name: Release
 
 # Builds ReelMint for Linux, Windows and macOS (Intel + Apple Silicon).
 # Push a tag like v1.0.0 to publish a GitHub Release with all binaries attached.
-# Can also be run by hand from the Actions tab (artifacts only, no release).
+# It can also be run by hand from the Actions tab (artifacts only, no release).
 on:
   push:
     tags:
@@ -20,20 +20,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
+          - os: ubuntu-latest
             label: linux-x86_64
+            target: x86_64-unknown-linux-gnu
             archive: tar.gz
             binary: reelmint
           - os: windows-latest
             label: windows-x86_64
+            target: x86_64-pc-windows-msvc
             archive: zip
             binary: reelmint.exe
-          - os: macos-13
-            label: macos-x86_64
+          - os: macos-latest
+            label: macos-arm64
+            target: aarch64-apple-darwin
             archive: tar.gz
             binary: reelmint
-          - os: macos-14
-            label: macos-arm64
+          - os: macos-latest
+            label: macos-x86_64
+            target: x86_64-apple-darwin
             archive: tar.gz
             binary: reelmint
 
@@ -52,6 +56,8 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -59,16 +65,16 @@ jobs:
           key: ${{ matrix.label }}
 
       - name: Build (release)
-        run: cargo build --release --locked || cargo build --release
+        run: cargo build --release --target ${{ matrix.target }}
 
       - name: Package
         shell: bash
         run: |
           set -e
           NAME="reelmint-${{ matrix.label }}"
-          mkdir -p dist/$NAME
-          cp "target/release/${{ matrix.binary }}" dist/$NAME/
-          cp README.md dist/$NAME/
+          mkdir -p "dist/$NAME"
+          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "dist/$NAME/"
+          cp README.md "dist/$NAME/"
           cd dist
           if [ "${{ matrix.archive }}" = "zip" ]; then
             7z a "$NAME.zip" "$NAME" >/dev/null
