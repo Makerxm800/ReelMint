@@ -112,3 +112,66 @@ test('bitrate, time format, version compare', () => {
   assert.ok(lib.compareVersions('v1.1.0', '1.0.0') > 0);
   assert.equal(lib.compareVersions('1.0.0', 'v1.0.0'), 0);
 });
+
+const REL = (tag, assets, body = '') => ({ tag_name: tag, body, assets,
+  html_url: 'https://github.com/Makerxm800/ReelMint/releases/tag/' + tag });
+const A = (name, size = 1000) => ({ name, size,
+  browser_download_url: 'https://github.com/Makerxm800/ReelMint/releases/download/v1.2.0/' + name });
+const ASSETS = [A('ReelMint-1.2.0-x64-Setup.exe'), A('ReelMint-1.2.0-x64-Portable.exe'),
+  A('ReelMint-1.2.0-arm64.dmg'), A('ReelMint-1.2.0-x64.dmg'), A('ReelMint-1.2.0-x64.AppImage')];
+
+test('semver: prerelease, v-prefix, invalid', () => {
+  assert.ok(lib.compareSemver('v1.2.0', '1.1.9') > 0);
+  assert.ok(lib.compareSemver('1.1.0-beta.1', '1.1.0') < 0);
+  assert.equal(lib.compareSemver('1.1.0', 'v1.1.0'), 0);
+  assert.equal(lib.compareSemver('banana', '1.0.0'), null);
+  assert.equal(lib.mergeSettings(null).autoUpdateCheck, false);
+  assert.equal(lib.mergeSettings({ autoUpdateCheck: true }).autoUpdateCheck, true);
+});
+
+test('update asset picker: setup vs portable, mac arch, linux, trust', () => {
+  assert.equal(lib.pickUpdateAsset(ASSETS, 'win32', 'x64').name, 'ReelMint-1.2.0-x64-Setup.exe');
+  assert.equal(lib.pickUpdateAsset(ASSETS, 'win32', 'x64', { portable: true }).name, 'ReelMint-1.2.0-x64-Portable.exe');
+  assert.equal(lib.pickUpdateAsset(ASSETS, 'darwin', 'arm64').name, 'ReelMint-1.2.0-arm64.dmg');
+  assert.equal(lib.pickUpdateAsset(ASSETS, 'darwin', 'x64').name, 'ReelMint-1.2.0-x64.dmg');
+  assert.equal(lib.pickUpdateAsset(ASSETS, 'linux', 'x64').name, 'ReelMint-1.2.0-x64.AppImage');
+  // untrusted host / other repo / plain http are never picked
+  const evil = [{ name: 'ReelMint-9.9.9-x64-Setup.exe', size: 1,
+    browser_download_url: 'https://github.com/Evil/ReelMint/releases/download/v9/ReelMint-9.9.9-x64-Setup.exe' },
+    { name: 'ReelMint-9.9.9-x64-Setup.exe', size: 1,
+    browser_download_url: 'http://github.com/Makerxm800/ReelMint/releases/download/v9/x.exe' }];
+  assert.equal(lib.pickUpdateAsset(evil, 'win32', 'x64'), null);
+  assert.equal(lib.isTrustedReleaseUrl('https://github.com/Makerxm800/ReelMint/releases/download/v1.2.0/a.exe'), true);
+  assert.equal(lib.isTrustedReleaseUrl('https://objects.githubusercontent.com/x'), false);
+});
+
+test('evaluateUpdate: newer, current/no-downgrade, none, notes', () => {
+  const up = lib.evaluateUpdate(REL('v1.2.0', ASSETS, '## ReelMint v1.2.0\n- Nicer buttons\n- Faster'), '1.1.0', 'win32', 'x64');
+  assert.equal(up.status, 'update'); assert.equal(up.latest, '1.2.0');
+  assert.equal(up.asset.name, 'ReelMint-1.2.0-x64-Setup.exe');
+  assert.match(up.notes, /Nicer buttons/);
+  assert.equal(lib.evaluateUpdate(REL('v1.0.0', ASSETS), '1.1.0', 'linux', 'x64').status, 'current');
+  assert.equal(lib.evaluateUpdate(REL('v1.1.0', ASSETS), '1.1.0', 'linux', 'x64').status, 'current');
+  assert.equal(lib.evaluateUpdate(null, '1.1.0', 'linux', 'x64').status, 'none');
+  const noAsset = lib.evaluateUpdate(REL('v1.2.0', []), '1.1.0', 'win32', 'x64');
+  assert.equal(noAsset.status, 'update'); assert.equal(noAsset.asset, null);
+});
+
+test('portable swap script: waits for pid, copies, relaunches, self-deletes', () => {
+  const s = lib.portableSwapScript({ downloaded: 'C:\\Users\\x\\ReelMint-1.2.0-x64-Portable.exe',
+    target: 'D:\\Apps\\ReelMint.exe', pid: 4242 });
+  assert.match(s, /PID eq 4242/);
+  assert.match(s, /copy \/Y "C:\\Users\\x\\ReelMint-1\.2\.0-x64-Portable\.exe" "D:\\Apps\\ReelMint\.exe"/);
+  assert.match(s, /start "" "D:\\Apps\\ReelMint\.exe"/);
+  assert.match(s, /del "%~f0"/);
+});
+
+test('silent setup script: waits, installs /S --updated, relaunches, wizard fallback', () => {
+  const s = lib.silentSetupScript({ setup: 'C:\\Users\\x\\ReelMint-1.2.0-x64-Setup.exe',
+    appExe: 'C:\\Users\\x\\AppData\\Local\\Programs\\ReelMint\\ReelMint.exe', pid: 777 });
+  assert.match(s, /PID eq 777/);
+  assert.match(s, /"C:\\Users\\x\\ReelMint-1\.2\.0-x64-Setup\.exe" \/S --updated/);
+  assert.match(s, /start "" "C:\\Users\\x\\AppData\\Local\\Programs\\ReelMint\\ReelMint\.exe"/);
+  assert.match(s, /if errorlevel 1/);
+  assert.match(s, /del "%~f0"/);
+});
