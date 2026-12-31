@@ -17,9 +17,12 @@ contextBridge.exposeInMainWorld('reelmint', {
   exportCancel: () => ipcRenderer.invoke('export:cancel'),
   probe: (p) => ipcRenderer.invoke('video:probe', p),
   checkUpdates: () => ipcRenderer.invoke('updates:check'),
+  downloadUpdate: () => ipcRenderer.invoke('updates:download'),
+  cancelUpdate: () => ipcRenderer.invoke('updates:cancel'),
+  installUpdate: () => ipcRenderer.invoke('updates:install'),
   windowControl: (a) => ipcRenderer.invoke('window:control', a),
   on: (channel, fn) => {
-    const allowed = ['export:progress', 'hotkey-toggle-record', 'hotkey-failed', 'stop-and-close', 'window-state'];
+    const allowed = ['export:progress', 'hotkey-toggle-record', 'hotkey-failed', 'stop-and-close', 'window-state', 'updates:progress', 'updates:available'];
     if (allowed.includes(channel)) ipcRenderer.on(channel, (_e, data) => fn(data));
   },
 });

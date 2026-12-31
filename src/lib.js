@@ -19,6 +19,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   silenceMinSeconds: 0.6,
   minimizeToTray: false,      // consequential: off on fresh install
   globalHotkey: false,        // consequential: off on fresh install
+  autoUpdateCheck: false,     // network check on startup: off unless user opts in
 });
 
 const ENUMS = {
@@ -31,7 +32,7 @@ const ENUMS = {
   gifFps: [10, 15, 24],
   gifWidth: [480, 640, 800, 1280],
 };
-const BOOLS = ['micEnabled', 'systemAudio', 'minimizeToTray', 'globalHotkey'];
+const BOOLS = ['micEnabled', 'systemAudio', 'minimizeToTray', 'globalHotkey', 'autoUpdateCheck'];
 const STRINGS = ['micDeviceId', 'saveFolder', 'filenamePattern'];
 
 function mergeSettings(saved) {
@@ -216,8 +217,128 @@ function compareVersions(a, b) { // >0 if a newer than b
   return 0;
 }
 
+
+// ---------- Updates (GitHub releases of Makerxm800/ReelMint only) ----------
+const UPDATE_REPO = 'Makerxm800/ReelMint';
+
+function parseVersion(v) {
+  const m = String(v || '').trim().replace(/^v/i, '').match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/);
+  if (!m) return null;
+  return { parts: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] || '' };
+}
+// compareVersions is defined above for plain x.y.z; this one also handles
+// prerelease tags (1.1.0-beta < 1.1.0) and returns null on unparseable input.
+function compareSemver(a, b) {
+  const pa = parseVersion(a), pb = parseVersion(b);
+  if (!pa || !pb) return null;
+  for (let i = 0; i < 3; i++) if (pa.parts[i] !== pb.parts[i]) return pa.parts[i] - pb.parts[i];
+  if (pa.pre === pb.pre) return 0;
+  if (!pa.pre) return 1;   // release > prerelease
+  if (!pb.pre) return -1;
+  return pa.pre < pb.pre ? -1 : 1;
+}
+
+// Only ever download/execute assets from this repo's own release downloads.
+function isTrustedReleaseUrl(url) {
+  try {
+    const u = new URL(String(url));
+    return u.protocol === 'https:' && u.hostname === 'github.com'
+      && u.pathname.startsWith(`/${UPDATE_REPO}/releases/download/`)
+      && u.pathname.length > `/${UPDATE_REPO}/releases/download/`.length;
+  } catch { return false; }
+}
+
+// Pick the one asset for this platform/arch. Installed Windows prefers the
+// -Setup.exe, portable Windows the -Portable.exe; macOS dmg must match arch
+// when arch-tagged dmgs exist; Linux takes the AppImage. Untrusted or
+// mismatched assets are never returned.
+function pickUpdateAsset(assets, platform, arch = 'x64', opts = {}) {
+  const list = (Array.isArray(assets) ? assets : [])
+    .filter((a) => a && typeof a.name === 'string' && isTrustedReleaseUrl(a.browser_download_url))
+    .map((a) => ({ name: a.name, url: a.browser_download_url, size: Number(a.size) || 0 }));
+  const has = (a, token) => a.name.toLowerCase().includes(token);
+  let picked = null;
+  if (platform === 'win32') {
+    picked = opts.portable
+      ? list.find((a) => /-portable\.exe$/i.test(a.name))
+      : list.find((a) => /-setup\.exe$/i.test(a.name))
+        || list.find((a) => /\.exe$/i.test(a.name) && !/-portable\.exe$/i.test(a.name));
+  } else if (platform === 'darwin') {
+    const dmgs = list.filter((a) => /\.dmg$/i.test(a.name));
+    picked = dmgs.find((a) => has(a, `-${arch}.`) || has(a, `-${arch}-`))
+      || (dmgs.length === 1 && !/-(arm64|x64)\./i.test(dmgs[0].name) ? dmgs[0] : null);
+  } else if (platform === 'linux') {
+    const imgs = list.filter((a) => /\.appimage$/i.test(a.name));
+    picked = imgs.find((a) => has(a, `-${arch}.`) || has(a, `-${arch}-`)) || imgs[0] || null;
+  }
+  return picked || null;
+}
+
+function summarizeNotes(body, maxLines = 3) {
+  return String(body || '').split(/\r?\n/)
+    .map((l) => l.replace(/^#+\s*/, '').replace(/^[-*]\s*/, '').trim())
+    .filter((l) => l && !/^reelmint v/i.test(l))
+    .slice(0, maxLines).join(' ');
+}
+
+// release = GitHub API release object (or null). Pure: no network here.
+function evaluateUpdate(release, currentVersion, platform, arch = 'x64', opts = {}) {
+  if (!release || !release.tag_name) return { status: 'none', message: 'No releases published yet.' };
+  const latest = String(release.tag_name).replace(/^v/i, '');
+  const cmp = compareSemver(latest, currentVersion);
+  if (cmp === null) return { status: 'error', message: `Could not read the latest version (${release.tag_name}).` };
+  if (cmp <= 0) return { status: 'current', latest, current: currentVersion };
+  const asset = pickUpdateAsset(release.assets, platform, arch, opts);
+  return {
+    status: 'update', latest, current: currentVersion,
+    notes: summarizeNotes(release.body),
+    url: release.html_url || `https://github.com/${UPDATE_REPO}/releases`,
+    asset, // may be null: UI then honestly offers the releases page instead
+  };
+}
+
+// Windows portable swap helper: wait for this app's PID to exit, copy the
+// downloaded portable exe over the running one, relaunch it, self-delete.
+function portableSwapScript({ downloaded, target, pid }) {
+  const q = (p) => '"' + String(p).replace(/%/g, '%%').replace(/"/g, '') + '"';
+  return [
+    '@echo off',
+    ':wait',
+    `tasklist /FI "PID eq ${Number(pid) || 0}" 2>nul | find "${Number(pid) || 0}" >nul`,
+    'if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait)',
+    `copy /Y ${q(downloaded)} ${q(target)} >nul`,
+    `start "" ${q(target)}`,
+    'del "%~f0"',
+    '',
+  ].join('\r\n');
+}
+
+// Windows installed update: wait for this app to exit, run the Setup
+// silently (/S --updated, electron-builder NSIS), relaunch the app on
+// success, or fall back to the normal installer wizard on failure.
+function silentSetupScript({ setup, appExe, pid }) {
+  const q = (x) => '"' + String(x).replace(/%/g, '%%').replace(/"/g, '') + '"';
+  const id = Number(pid) || 0;
+  return [
+    '@echo off',
+    ':wait',
+    `tasklist /FI "PID eq ${id}" 2>nul | find "${id}" >nul`,
+    'if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait)',
+    `${q(setup)} /S --updated`,
+    'if errorlevel 1 (',
+    `  start "" ${q(setup)}`,
+    ') else (',
+    `  start "" ${q(appExe)}`,
+    ')',
+    'del "%~f0"',
+    '',
+  ].join('\r\n');
+}
+
 module.exports = {
   DEFAULT_SETTINGS, mergeSettings, clamp, videoBitrate, buildFilename,
   cropRect, validateTrim, parseSilences, keepSegments, buildExportArgs,
   formatTime, compareVersions,
+  UPDATE_REPO, parseVersion, compareSemver, isTrustedReleaseUrl,
+  pickUpdateAsset, summarizeNotes, evaluateUpdate, portableSwapScript, silentSetupScript,
 };

@@ -1,5 +1,6 @@
 'use strict';
 const { app, BrowserWindow, ipcMain, desktopCapturer, dialog, shell, Tray, Menu, globalShortcut, nativeImage, session } = require('electron');
+const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -10,6 +11,7 @@ if (process.env.REELMINT_USERDATA) app.setPath('userData', process.env.REELMINT_
 const SMOKE = process.env.REELMINT_SMOKE === '1';
 let win = null, tray = null, settings = null, pendingSourceId = null, recording = false;
 let exportAbort = null, forceClose = false;
+let lastUpdate = null, downloadedUpdate = null, updateAbort = null;
 const consoleErrors = [];
 
 const settingsPath = () => path.join(app.getPath('userData'), 'settings.json');
@@ -96,6 +98,12 @@ app.whenReady().then(() => {
   }, { useSystemPicker: false });
   createWindow();
   applyHotkey();
+  if (settings.autoUpdateCheck && !SMOKE) {
+    setTimeout(async () => {
+      const r = await checkForUpdates().catch(() => null);
+      if (r && r.status === 'update' && win && !win.isDestroyed()) win.webContents.send('updates:available', r);
+    }, 4000);
+  }
   if (SMOKE) runSmoke().catch((err) => { console.error('SMOKE FAIL', err); app.exit(1); });
 });
 app.on('window-all-closed', () => { dropTray(); if (process.platform !== 'darwin') app.quit(); });
@@ -190,23 +198,123 @@ ipcMain.handle('export:run', async (e, opts) => {
 ipcMain.handle('export:cancel', () => { if (exportAbort) exportAbort.abort(); return true; });
 ipcMain.handle('video:probe', (_e, file) => exporter.probe(file));
 
-ipcMain.handle('updates:check', async () => {
+// ---------- Updates: check -> download (progress/cancel) -> restart ----------
+// Downloads only from github.com/Makerxm800/ReelMint releases (lib validates
+// every URL again here). Nothing is executed until the user clicks install.
+function portableExePath() {
+  if (process.platform !== 'win32') return '';
+  if (process.env.PORTABLE_EXECUTABLE_FILE) return process.env.PORTABLE_EXECUTABLE_FILE;
+  if (process.env.PORTABLE_EXECUTABLE_DIR && process.env.PORTABLE_EXECUTABLE_APP_FILENAME) {
+    return path.join(process.env.PORTABLE_EXECUTABLE_DIR, process.env.PORTABLE_EXECUTABLE_APP_FILENAME);
+  }
+  return '';
+}
+async function checkForUpdates() {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 8000);
   try {
-    const res = await fetch('https://api.github.com/repos/Makerxm800/ReelMint/releases/latest', {
+    const res = await fetch(`https://api.github.com/repos/${lib.UPDATE_REPO}/releases/latest`, {
       signal: ctrl.signal, headers: { 'User-Agent': 'ReelMint', Accept: 'application/vnd.github+json' },
     });
-    if (res.status === 404) return { status: 'none', message: 'No releases published yet.' };
+    if (res.status === 404) { lastUpdate = { status: 'none', message: 'No releases published yet.' }; return lastUpdate; }
     if (!res.ok) return { status: 'error', message: `GitHub answered ${res.status}. Try again later.` };
     const data = await res.json();
-    const latest = String(data.tag_name || '').replace(/^v/, '');
-    return lib.compareVersions(latest, app.getVersion()) > 0
-      ? { status: 'update', latest, url: data.html_url }
-      : { status: 'current', latest };
+    lastUpdate = lib.evaluateUpdate(data, app.getVersion(), process.platform, process.arch,
+      { portable: !!portableExePath() });
+    return lastUpdate;
   } catch (err) {
     return { status: 'error', message: err.name === 'AbortError' ? 'Update check timed out.' : 'Could not reach GitHub. Check your connection.' };
   } finally { clearTimeout(timer); }
+}
+ipcMain.handle('updates:check', () => checkForUpdates());
+
+ipcMain.handle('updates:download', async (e) => {
+  if (updateAbort) throw new Error('An update download is already running.');
+  if (!lastUpdate || lastUpdate.status !== 'update' || !lastUpdate.asset) {
+    throw new Error('No update download is ready. Check for updates first.');
+  }
+  const asset = lastUpdate.asset;
+  if (!lib.isTrustedReleaseUrl(asset.url)) throw new Error('Blocked download URL.');
+  const dir = path.join(app.getPath('userData'), 'updates');
+  fs.mkdirSync(dir, { recursive: true });
+  const part = path.join(dir, asset.name + '.part');
+  const dest = path.join(dir, asset.name);
+  updateAbort = new AbortController();
+  const timer = setTimeout(() => updateAbort.abort(), 10 * 60 * 1000);
+  try {
+    const res = await fetch(asset.url, { signal: updateAbort.signal, redirect: 'follow',
+      headers: { 'User-Agent': 'ReelMint' } });
+    if (!res.ok || !res.body) throw new Error(`Download failed (GitHub answered ${res.status}).`);
+    const total = asset.size || Number(res.headers.get('content-length')) || 0;
+    const out = fs.createWriteStream(part);
+    let received = 0;
+    try {
+      for await (const chunk of res.body) {
+        received += chunk.length;
+        if (!out.write(chunk)) await new Promise((r) => out.once('drain', r));
+        e.sender.send('updates:progress', { pct: total ? Math.min(100, Math.round(received / total * 100)) : 0, received, total });
+      }
+    } finally { out.end(); }
+    await new Promise((r, rej) => { out.on('finish', r); out.on('error', rej); });
+    if (asset.size && received !== asset.size) {
+      fs.rmSync(part, { force: true });
+      throw new Error(`Download size mismatch (${received} of ${asset.size} bytes). Try again.`);
+    }
+    fs.renameSync(part, dest);
+    downloadedUpdate = { path: dest, name: asset.name, size: received, version: lastUpdate.latest };
+    return downloadedUpdate;
+  } catch (err) {
+    fs.rmSync(part, { force: true });
+    if (err.name === 'AbortError') throw new Error('Update download cancelled.');
+    throw err;
+  } finally { clearTimeout(timer); updateAbort = null; }
+});
+ipcMain.handle('updates:cancel', () => { if (updateAbort) updateAbort.abort(); return true; });
+
+function quitSoon() { forceClose = true; recording = false; setTimeout(() => app.quit(), 600); }
+ipcMain.handle('updates:install', async () => {
+  if (!downloadedUpdate || !fs.existsSync(downloadedUpdate.path)) {
+    throw new Error('Download the update first.');
+  }
+  const file = downloadedUpdate.path;
+  if (process.platform === 'win32') {
+    const portable = portableExePath();
+    if (portable) {
+      // Swap helper waits for this process, replaces the portable exe, relaunches.
+      const script = path.join(app.getPath('temp'), 'reelmint-update-swap.cmd');
+      fs.writeFileSync(script, lib.portableSwapScript({ downloaded: file, target: portable, pid: process.pid }));
+      spawn('cmd.exe', ['/c', script], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      quitSoon();
+      return { action: 'portable-swap', message: 'Restarting into the new version…' };
+    }
+    // Silent reinstall + auto restart; wizard only as fallback on failure.
+    const script = path.join(app.getPath('temp'), 'reelmint-update-setup.cmd');
+    fs.writeFileSync(script, lib.silentSetupScript({ setup: file, appExe: process.execPath, pid: process.pid }));
+    spawn('cmd.exe', ['/c', script], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    quitSoon();
+    return { action: 'setup-silent', message: 'Updating… ReelMint will close, install the new version, and restart itself.' };
+  }
+  if (process.platform === 'linux') {
+    const current = process.env.APPIMAGE;
+    if (!current || !fs.existsSync(current)) {
+      await shell.openPath(file);
+      return { action: 'opened', message: 'Downloaded. This copy is not running as an AppImage, so open the downloaded file to use the new version.' };
+    }
+    const staged = current + '.new';
+    fs.copyFileSync(file, staged);
+    fs.chmodSync(staged, 0o755);
+    fs.renameSync(staged, current);
+    spawn(current, [], { detached: true, stdio: 'ignore' }).unref();
+    quitSoon();
+    return { action: 'appimage-swap', message: 'Restarting into the new version…' };
+  }
+  if (process.platform === 'darwin') {
+    await shell.openPath(file);
+    quitSoon();
+    return { action: 'dmg', message: 'Disk image opened — drag ReelMint into Applications to finish updating. ReelMint will close now.' };
+  }
+  await shell.openPath(file);
+  return { action: 'opened', message: 'Downloaded update opened.' };
 });
 
 ipcMain.handle('window:control', (_e, action) => {
@@ -234,6 +342,9 @@ async function runSmoke() {
   await assert('desktop bridge present', `!!window.reelmint && document.body.dataset.desktop==='1'`);
   await assert('exactly one set of window controls', `document.querySelectorAll('.win-controls').length===1 && document.querySelectorAll('.win-controls button').length===3`);
   await assert('settings gear present, no settings tab', `!!document.querySelector('#gearBtn') && !document.body.textContent.includes('Settings tab')`);
+  await assert('update check UI present', `!!document.querySelector('#checkUpdates') && !!document.querySelector('#setAutoUpdate') && !!document.querySelector('#updateBanner')`);
+  await assert('every visible button is labelled', `[...document.querySelectorAll('button')].every(b => (b.textContent.trim() || b.getAttribute('aria-label') || b.title))`);
+  await assert('buttons animate (transition set)', `getComputedStyle(document.querySelector('#recordBtn')).transitionDuration !== '0s'`);
   const shot = async (name) => {
     await sleep(450);
     const img = await win.webContents.capturePage();
@@ -244,8 +355,8 @@ async function runSmoke() {
   await sleep(2000); await shot('01-record-dark.png');
   await exec(`window.__smoke.setTheme('light')`);
   await sleep(2000); await shot('02-record-light.png');
-  await exec(`window.__smoke.setTheme('dark'); window.__smoke.openSettings()`);
-  await sleep(700); await shot('03-settings-dark.png');
+  await exec(`window.__smoke.setTheme('dark'); window.__smoke.openSettings(); document.querySelector('#updatesSection').scrollIntoView()`);
+  await sleep(900); await shot('03-settings-dark.png');
   // Toggle persistence: flip countdown via UI control, read back from disk.
   await exec(`window.__smoke.setSetting('countdown', 5)`);
   await sleep(500);
