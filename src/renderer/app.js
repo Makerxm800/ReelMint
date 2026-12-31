@@ -18,7 +18,10 @@ const fmt = (sec) => { sec = Math.max(0, Math.floor(sec || 0));
 const fmtSize = (b) => b > 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b > 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' KB';
 let toastTimer = 0;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 4200); }
+  requestAnimationFrame(() => t.classList.add('show'));
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => {
+    t.classList.remove('show'); setTimeout(() => { t.hidden = true; }, 220);
+  }, 4200); }
 function showError(sel, msg) { const el = $(sel); el.textContent = msg || ''; el.hidden = !msg; }
 
 // ---------- theme / settings ----------
@@ -52,6 +55,7 @@ function syncSettingsUI() {
   $('#setMicDevice').value = settings.micDeviceId || '';
   $('#setCountdown').value = String(settings.countdown);
   setToggle($('#setTray'), settings.minimizeToTray);
+  setToggle($('#setAutoUpdate'), settings.autoUpdateCheck);
   setToggle($('#setHotkey'), settings.globalHotkey);
   $('#setSaveFolder').textContent = saveFolder;
   $('#saveFolderLabel').textContent = saveFolder;
@@ -87,7 +91,11 @@ async function loadMicDevices() {
 // ---------- views ----------
 function showView(name) {
   document.querySelectorAll('.seg').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
-  document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
+  document.querySelectorAll('.view').forEach((v) => {
+    const on = v.id === 'view-' + name;
+    v.classList.toggle('active', on);
+    if (on) { v.classList.remove('enter'); void v.offsetWidth; v.classList.add('enter'); }
+  });
   if (name === 'library') loadLibrary();
 }
 document.querySelectorAll('.seg').forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
@@ -110,6 +118,7 @@ async function loadSources() {
       btn.querySelector('.src-name').append(document.createTextNode(s.name));
       btn.addEventListener('click', () => { selectedSource = s; loadSourcesSelection(); });
       btn.dataset.id = s.id;
+      btn.style.animationDelay = Math.min(360, $('#sources').children.length * 45) + 'ms';
       $('#sources').appendChild(btn);
     }
   } catch (err) { showError('#sourceError', 'Could not list screens: ' + err.message); }
@@ -153,7 +162,8 @@ async function countdown() {
   if (!settings.countdown) return;
   const box = $('#countdown'); box.hidden = false;
   for (let n = settings.countdown; n >= 1; n--) {
-    $('#countdownNum').textContent = n;
+    const num = $('#countdownNum'); num.textContent = n;
+    num.classList.remove('pop'); void num.offsetWidth; num.classList.add('pop');
     await new Promise((r) => setTimeout(r, 1000));
   }
   box.hidden = true;
@@ -370,6 +380,7 @@ async function loadLibrary() {
     if (!items.length) { box.innerHTML = '<p class="muted">Nothing here yet. Your recordings and exports will appear in this list.</p>'; return; }
     for (const item of items) {
       const row = document.createElement('div'); row.className = 'lib-item';
+      row.style.animationDelay = Math.min(360, box.children.length * 45) + 'ms';
       row.innerHTML = '<div class="lib-meta"><div class="lib-name"></div><div class="lib-sub"></div></div>';
       row.querySelector('.lib-name').textContent = item.name;
       row.querySelector('.lib-sub').textContent = `${new Date(item.mtime).toLocaleString()} · ${fmtSize(item.size)}`;
@@ -386,8 +397,11 @@ $('#refreshLibrary').addEventListener('click', loadLibrary);
 
 // ---------- settings popup ----------
 const overlay = $('#settingsOverlay');
-function openSettings() { overlay.hidden = false; loadMicDevices(); }
-function closeSettings() { overlay.hidden = true; }
+function openSettings() { overlay.hidden = false; overlay.classList.remove('closing');
+  requestAnimationFrame(() => overlay.classList.add('open')); loadMicDevices(); }
+function closeSettings() { if (overlay.hidden) return;
+  overlay.classList.remove('open'); overlay.classList.add('closing');
+  setTimeout(() => { overlay.hidden = true; overlay.classList.remove('closing'); }, 190); }
 $('#gearBtn').addEventListener('click', openSettings);
 $('#settingsClose').addEventListener('click', closeSettings);
 overlay.addEventListener('click', (e) => { if (e.target === overlay) closeSettings(); });
@@ -402,6 +416,7 @@ bindSelect($('#setGifWidth'), 'gifWidth', true);
 bindToggle($('#setMic'), 'micEnabled'); bindToggle($('#quickMic'), 'micEnabled');
 bindToggle($('#setSys'), 'systemAudio'); bindToggle($('#quickSys'), 'systemAudio');
 bindToggle($('#setTray'), 'minimizeToTray'); bindToggle($('#setHotkey'), 'globalHotkey');
+bindToggle($('#setAutoUpdate'), 'autoUpdateCheck');
 $('#setPattern').addEventListener('change', (e) => updateSettings({ filenamePattern: e.target.value }));
 $('#setSilenceDb').addEventListener('change', (e) => updateSettings({ silenceThresholdDb: Number(e.target.value) }));
 $('#setSilenceMin').addEventListener('change', (e) => updateSettings({ silenceMinSeconds: Number(e.target.value) }));
@@ -409,13 +424,67 @@ $('#pickFolder').addEventListener('click', async () => {
   const dir = await api.saveFolderDialog();
   if (dir) { await updateSettings({ saveFolder: dir }); toast('Save folder updated'); }
 });
-$('#checkUpdates').addEventListener('click', async () => {
-  const msg = $('#updateMsg'); msg.hidden = false; msg.textContent = 'Checking…';
-  const r = await api.checkUpdates();
-  msg.textContent = r.status === 'current' ? `You are on the latest version (v${version}).`
-    : r.status === 'update' ? `ReelMint v${r.latest} is available — open the releases page to download it.`
-    : r.message;
+// ---------- updates: check / download / restart ----------
+let pendingUpdate = null, updateBusy = false;
+function renderUpdate(r) {
+  const msg = $('#updateMsg'), dl = $('#downloadUpdate');
+  pendingUpdate = r && r.status === 'update' ? r : null;
+  dl.hidden = !(pendingUpdate && pendingUpdate.asset);
+  if (!r) return;
+  if (r.status === 'current') msg.textContent = `You are on the latest version (v${version}).`;
+  else if (r.status === 'update') {
+    msg.textContent = `ReelMint v${r.latest} is available${r.asset ? ` (${r.asset.name}, ${fmtSize(r.asset.size)})` : ' — no build for this platform yet, use the Releases page'}.` +
+      (r.notes ? ' ' + r.notes : '');
+    if (r.asset) {
+      $('#updateBannerText').textContent = `ReelMint v${r.latest} is available.`;
+      $('#updateBanner').hidden = false;
+      requestAnimationFrame(() => $('#updateBanner').classList.add('show'));
+    }
+  } else msg.textContent = r.message || 'Update check failed. Try again.';
+}
+async function runUpdateCheck() {
+  if (updateBusy) return;
+  updateBusy = true;
+  const btn = $('#checkUpdates'); btn.disabled = true; btn.textContent = 'Checking…';
+  $('#updateMsg').textContent = 'Checking GitHub for the latest ReelMint…';
+  try { renderUpdate(await api.checkUpdates()); }
+  catch (err) { renderUpdate({ status: 'error', message: 'Update check failed: ' + err.message }); }
+  finally { updateBusy = false; btn.disabled = false; btn.textContent = 'Check for updates'; }
+}
+async function downloadAndRestart() {
+  if (updateBusy || !pendingUpdate) return;
+  updateBusy = true;
+  const dl = $('#downloadUpdate'), bannerBtn = $('#bannerDownload');
+  dl.disabled = true; bannerBtn.disabled = true;
+  $('#updateProgress').hidden = false;
+  $('#updateBar').style.width = '0%'; $('#updatePct').textContent = '0%';
+  $('#updateMsg').textContent = `Downloading ReelMint v${pendingUpdate.latest}…`;
+  try {
+    await api.downloadUpdate();
+    $('#updateMsg').textContent = 'Download complete. Restarting into the update…';
+    const r = await api.installUpdate();
+    if (r && r.message) { $('#updateMsg').textContent = r.message; toast(r.message); }
+  } catch (err) {
+    $('#updateMsg').textContent = /cancel/i.test(err.message)
+      ? 'Update download cancelled.' : 'Update failed: ' + err.message;
+  } finally {
+    updateBusy = false; dl.disabled = false; bannerBtn.disabled = false;
+    $('#updateProgress').hidden = true;
+  }
+}
+$('#checkUpdates').addEventListener('click', runUpdateCheck);
+$('#downloadUpdate').addEventListener('click', downloadAndRestart);
+$('#bannerDownload').addEventListener('click', () => { openSettings(); downloadAndRestart(); });
+$('#bannerLater').addEventListener('click', () => {
+  $('#updateBanner').classList.remove('show');
+  setTimeout(() => { $('#updateBanner').hidden = true; }, 220);
 });
+$('#updateCancel').addEventListener('click', () => api.cancelUpdate());
+api.on('updates:progress', (p) => {
+  $('#updateBar').style.width = p.pct + '%';
+  $('#updatePct').textContent = p.total ? `${p.pct}% · ${fmtSize(p.received)} of ${fmtSize(p.total)}` : fmtSize(p.received);
+});
+api.on('updates:available', (r) => renderUpdate(r));
 $('#openReleases').addEventListener('click', () => api.openExternal('https://github.com/Makerxm800/ReelMint/releases'));
 
 // ---------- window controls / events ----------

@@ -25,6 +25,12 @@
   </div>
 </header>
 
+<div id="updateBanner" hidden>
+  <span class="banner-dot"></span><span id="updateBannerText" class="grow"></span>
+  <button class="btn primary" id="bannerDownload">Download &amp; Restart</button>
+  <button class="btn ghost" id="bannerLater">Later</button>
+</div>
+
 <main>
   <!-- RECORD -->
   <section id="view-record" class="view active">
@@ -37,8 +43,8 @@
       <aside class="panel control-panel">
         <div id="recStatus" class="rec-status"><span class="dot"></span><span id="recStatusText">Ready</span><span id="recTimer" class="timer">00:00</span></div>
         <div class="meter-wrap"><label>Microphone level</label><div class="meter"><div id="micMeter"></div></div></div>
-        <label class="row"><span>Microphone</span><button class="toggle" id="quickMic" role="switch" aria-checked="true"><i></i></button></label>
-        <label class="row"><span>System audio</span><button class="toggle" id="quickSys" role="switch" aria-checked="true"><i></i></button></label>
+        <label class="row"><span>Microphone</span><button class="toggle" id="quickMic" role="switch" aria-label="Microphone" aria-checked="true"><i></i></button></label>
+        <label class="row"><span>System audio</span><button class="toggle" id="quickSys" role="switch" aria-label="System audio" aria-checked="true"><i></i></button></label>
         <p id="sysAudioNote" class="note" hidden>macOS does not allow system-audio capture without extra drivers, so recordings include your microphone only.</p>
         <div class="row"><span>Frame rate</span>
           <select id="quickFps"><option>15</option><option>24</option><option>30</option><option>60</option></select></div>
@@ -96,7 +102,7 @@
           <label>Bottom <input type="range" id="cropBottom" min="0" max="45" value="0"><span>0%</span></label>
         </div>
         <h3>Silence removal</h3>
-        <label class="row"><span>Remove long silences</span><button class="toggle" id="silenceToggle" role="switch" aria-checked="false"><i></i></button></label>
+        <label class="row"><span>Remove long silences</span><button class="toggle" id="silenceToggle" role="switch" aria-label="Remove long silences" aria-checked="false"><i></i></button></label>
         <div class="row"><span>Threshold (dB)</span><input id="silenceDb" type="number" min="-60" max="-15" step="1"></div>
         <div class="row"><span>Min silence (sec)</span><input id="silenceMin" type="number" min="0.2" max="3" step="0.1"></div>
         <h3>Export</h3>
@@ -136,20 +142,32 @@
       <h3>Appearance</h3>
       <div class="row"><span>Theme</span><select id="setTheme">
         <option value="device">Device</option><option value="light">Light</option><option value="dark">Dark</option></select></div>
+      <h3 id="updatesSection">Updates</h3>
+      <div class="update-card">
+        <p class="note" id="updateMsg">Check GitHub for a newer ReelMint. Downloads come only from the official ReelMint releases.</p>
+        <div id="updateProgress" hidden><div class="meter"><div id="updateBar"></div></div>
+          <div class="btn-row"><span id="updatePct" class="muted">0%</span><button class="btn ghost" id="updateCancel">Cancel download</button></div></div>
+        <div class="btn-row">
+          <button class="btn primary" id="checkUpdates">Check for updates</button>
+          <button class="btn primary" id="downloadUpdate" hidden>Download &amp; Restart</button>
+          <button class="btn ghost" id="openReleases">Releases page</button>
+        </div>
+      </div>
+      <label class="row"><span>Check automatically on startup</span><button class="toggle" id="setAutoUpdate" role="switch" aria-label="Check for updates automatically on startup"><i></i></button></label>
       <h3>Recording</h3>
       <div class="row"><span>Frame rate</span><select id="setFps"><option>15</option><option>24</option><option>30</option><option>60</option></select></div>
       <div class="row"><span>Quality</span><select id="setQuality">
         <option value="compact">Compact</option><option value="balanced">Balanced</option><option value="high">High</option></select></div>
       <div class="row"><span>Resolution</span><select id="setScale">
         <option value="100">Full (100%)</option><option value="75">75%</option><option value="50">50%</option></select></div>
-      <label class="row"><span>Microphone</span><button class="toggle" id="setMic" role="switch"><i></i></button></label>
+      <label class="row"><span>Microphone</span><button class="toggle" id="setMic" role="switch" aria-label="Microphone"><i></i></button></label>
       <div class="row"><span>Microphone device</span><select id="setMicDevice"><option value="">System default</option></select></div>
-      <label class="row"><span>System audio</span><button class="toggle" id="setSys" role="switch"><i></i></button></label>
+      <label class="row"><span>System audio</span><button class="toggle" id="setSys" role="switch" aria-label="System audio"><i></i></button></label>
       <p class="note" id="setSysNote" hidden>Not available on macOS without extra drivers — microphone only there.</p>
       <div class="row"><span>Countdown</span><select id="setCountdown">
         <option value="0">Off</option><option value="3">3 seconds</option><option value="5">5 seconds</option></select></div>
-      <label class="row"><span>Minimize to tray while recording</span><button class="toggle" id="setTray" role="switch"><i></i></button></label>
-      <label class="row"><span>Global hotkey Ctrl+Shift+R</span><button class="toggle" id="setHotkey" role="switch"><i></i></button></label>
+      <label class="row"><span>Minimize to tray while recording</span><button class="toggle" id="setTray" role="switch" aria-label="Minimize to tray while recording"><i></i></button></label>
+      <label class="row"><span>Global hotkey Ctrl+Shift+R</span><button class="toggle" id="setHotkey" role="switch" aria-label="Global hotkey Ctrl+Shift+R"><i></i></button></label>
       <h3>Files</h3>
       <div class="row col"><span>Save folder</span>
         <div class="btn-row"><span id="setSaveFolder" class="mono grow"></span><button class="btn ghost" id="pickFolder">Change…</button></div></div>
@@ -166,9 +184,6 @@
       <h3>About</h3>
       <p class="note" id="aboutText">ReelMint</p>
       <p class="note">Free and fully offline. No watermarks, no export caps, no account, no telemetry. Recordings never leave this computer.</p>
-      <div class="btn-row"><button class="btn" id="checkUpdates">Check for updates</button>
-        <button class="btn ghost" id="openReleases">Releases page</button></div>
-      <p class="note" id="updateMsg" hidden></p>
     </div>
   </div>
 </div>
