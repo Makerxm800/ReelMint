@@ -14,7 +14,8 @@ Other recorders add watermarks, cap your exports, or charge a subscription just 
 - **Remove silences** automatically, with adjustable threshold
 - **Export** MP4, WebM or GIF completely offline — no caps, no watermark
 - **Library** of your recordings: edit, show in folder, delete
-- Light / Dark / Device themes, and every setting saves
+- Light / Dark / Device themes, modern animated buttons everywhere, and every setting saves
+- **Updates built in**: check GitHub from Settings, download the new version and restart into it (optional auto-check on startup, off by default)
 - Optional: minimize to tray while recording, Ctrl+Shift+R global hotkey
 
 Your recordings never leave your computer. No account, no telemetry.
